@@ -40,7 +40,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
         }
       } catch (err: any) {
         if (isMounted) {
-          setError(err?.message || 'تعذر فك تشفير الملف في الذاكرة.');
+          setError(err?.message || 'تعذر فتح معاينة الملف حالياً.');
         }
       } finally {
         if (isMounted) {
@@ -117,7 +117,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
           {loading && (
             <div className="flex flex-col items-center gap-3 text-emerald-400">
               <div className="w-8 h-8 border-2 border-emerald-500/30 border-t-emerald-400 rounded-full animate-spin" />
-              <span className="text-xs text-gray-400 font-mono">فك تشفير البيانات في الذاكرة...</span>
+              <span className="text-xs text-gray-400 font-mono">جاري تجهيز المعاينة الآمنة للمستند...</span>
             </div>
           )}
 

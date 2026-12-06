@@ -1,11 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { translations } from './locales/translations';
 import { OnboardingScreen } from './components/onboarding/OnboardingScreen';
 import { UnlockScreen } from './components/unlock/UnlockScreen';
 import { VaultDashboard } from './components/vault/VaultDashboard';
 
 export default function App() {
-  const [lang, setLang] = useState<'ar' | 'en'>('ar');
+  const [lang, setLang] = useState<'ar' | 'en'>(() => {
+    const saved = localStorage.getItem('mysafe_lang');
+    return saved === 'en' ? 'en' : 'ar';
+  });
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem('mysafe_theme');
+    return saved === 'light' ? 'light' : 'dark';
+  });
   const [isInitialized, setIsInitialized] = useState<boolean | null>(null);
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [vaultData, setVaultData] = useState<any>(null);
@@ -16,10 +23,26 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    localStorage.setItem('mysafe_lang', lang);
   }, [lang]);
 
+  // Apply theme attribute cleanly on root
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('mysafe_theme', theme);
+  }, [theme]);
+
+  const applyVaultSettings = (data: any) => {
+    if (data?.settings?.language) {
+      setLang(data.settings.language);
+    }
+    if (data?.settings?.theme === 'light' || data?.settings?.theme === 'dark') {
+      setTheme(data.settings.theme);
+    }
+  };
+
   // Initial status check
-  const checkVaultStatus = async () => {
+  const checkVaultStatus = useCallback(async () => {
     try {
       if (window.mySafe) {
         const status = await window.mySafe.checkStatus();
@@ -29,49 +52,59 @@ export default function App() {
         if (status.unlocked) {
           const data = await window.mySafe.getData();
           setVaultData(data);
-          if (data?.settings?.language) {
-            setLang(data.settings.language);
-          }
+          applyVaultSettings(data);
         }
       } else {
-        // Dev fallback in standard browser
         setIsInitialized(false);
       }
     } catch (err) {
       console.error('Failed to query vault status:', err);
       setIsInitialized(false);
     }
-  };
+  }, []);
+
+  const handleRefreshData = useCallback(async () => {
+    if (window.mySafe) {
+      try {
+        const data = await window.mySafe.getData();
+        setVaultData(data);
+      } catch {}
+    }
+  }, []);
 
   useEffect(() => {
     checkVaultStatus();
 
-    // Listen to auto-lock events emitted from main process (close-to-tray, minimize, sleep, idle)
+    const cleanups: Array<() => void> = [];
     if (window.mySafe?.onAutoLocked) {
-      const unsubscribe = window.mySafe.onAutoLocked(() => {
-        setIsUnlocked(false);
-        setVaultData(null);
-      });
-
-      // Also re-verify status whenever window gains focus
-      const onFocus = () => {
-        checkVaultStatus();
-      };
-      window.addEventListener('focus', onFocus);
-
-      return () => {
-        unsubscribe();
-        window.removeEventListener('focus', onFocus);
-      };
+      cleanups.push(
+        window.mySafe.onAutoLocked(() => {
+          setIsUnlocked(false);
+          setVaultData(null);
+        })
+      );
     }
-  }, []);
+    if (window.mySafe?.onDataUpdated) {
+      cleanups.push(window.mySafe.onDataUpdated(handleRefreshData));
+    }
 
-  // In-app inactivity timer (auto-lock after configured minutes, e.g. 5 minutes)
+    const onFocus = () => {
+      checkVaultStatus();
+    };
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      cleanups.forEach((fn) => fn());
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [checkVaultStatus, handleRefreshData]);
+
+  // In-app inactivity timer
   useEffect(() => {
     if (!isUnlocked) return;
 
     const autoLockMinutes = vaultData?.settings?.autoLockMinutes ?? 5;
-    if (autoLockMinutes <= 0) return; // 0 = disabled
+    if (autoLockMinutes <= 0) return;
 
     const timeoutMs = autoLockMinutes * 60 * 1000;
     let timer: any = null;
@@ -99,9 +132,24 @@ export default function App() {
     };
   }, [isUnlocked, vaultData?.settings?.autoLockMinutes]);
 
-  const handleToggleLang = () => {
+  const handleToggleLang = async () => {
     const next = lang === 'ar' ? 'en' : 'ar';
     setLang(next);
+    if (isUnlocked && window.mySafe && vaultData?.settings) {
+      const updatedSettings = { ...vaultData.settings, language: next };
+      await window.mySafe.saveSettings(updatedSettings);
+      await handleRefreshData();
+    }
+  };
+
+  const handleToggleTheme = async () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    if (isUnlocked && window.mySafe && vaultData?.settings) {
+      const updatedSettings = { ...vaultData.settings, theme: next };
+      await window.mySafe.saveSettings(updatedSettings);
+      await handleRefreshData();
+    }
   };
 
   const handleLock = async () => {
@@ -110,13 +158,6 @@ export default function App() {
     }
     setIsUnlocked(false);
     setVaultData(null);
-  };
-
-  const handleRefreshData = async () => {
-    if (window.mySafe) {
-      const data = await window.mySafe.getData();
-      setVaultData(data);
-    }
   };
 
   // Loading splash
@@ -141,6 +182,7 @@ export default function App() {
           setIsInitialized(true);
           setIsUnlocked(true);
           setVaultData(data);
+          applyVaultSettings(data);
         }}
       />
     );
@@ -155,6 +197,7 @@ export default function App() {
         onUnlocked={(data) => {
           setIsUnlocked(true);
           setVaultData(data);
+          applyVaultSettings(data);
         }}
       />
     );
@@ -166,6 +209,8 @@ export default function App() {
       t={t}
       lang={lang}
       onToggleLang={handleToggleLang}
+      theme={theme}
+      onToggleTheme={handleToggleTheme}
       vaultData={vaultData}
       onLock={handleLock}
       onRefreshData={handleRefreshData}

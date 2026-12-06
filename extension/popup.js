@@ -15,10 +15,21 @@ function getActiveTab() {
   });
 }
 
+function generateStrongPassword(length = 16) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%^&*_+-=';
+  const arr = new Uint32Array(length);
+  crypto.getRandomValues(arr);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[arr[i] % chars.length];
+  }
+  return out;
+}
+
 function renderMessage(container, text, color) {
   container.textContent = '';
   const msg = document.createElement('div');
-  msg.style.cssText = `text-align: center; padding: 20px; font-size: 11px; color: ${color}; line-height: 1.6;`;
+  msg.style.cssText = `text-align: center; padding: 20px; font-size: 11px; color: ${color}; line-height: 1.6; white-space: pre-line;`;
   msg.textContent = text;
   container.appendChild(msg);
 }
@@ -66,9 +77,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       connectedSection.style.display = 'block';
       renderMessage(
         accountsListEl,
-        '🔒 الخزنة مقفلة حالياً.\nيرجى فتح تطبيق My Safe وفك القفل بالبصمة أو كلمة المرور لإتاحة الحسابات هنا.',
+        '🔒 الخزنة مقفلة حالياً.\nافتح تطبيق My Safe وفك القفل بالبصمة أو كلمة المرور لإتاحة الحسابات هنا.',
         '#F59E0B'
       );
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'btn';
+      openBtn.style.marginTop = '8px';
+      openBtn.textContent = 'فتح نافذة My Safe الآن';
+      openBtn.addEventListener('click', () => {
+        ext.runtime.sendMessage({ action: 'openDesktopApp' });
+      });
+      accountsListEl.appendChild(openBtn);
       return;
     }
 
@@ -134,5 +154,38 @@ document.addEventListener('DOMContentLoaded', async () => {
         pairError.style.display = 'block';
       }
     });
+  });
+
+  // Quick password generator controls
+  const genPassDisplay = document.getElementById('genPassDisplay');
+  const genRefreshBtn = document.getElementById('genRefreshBtn');
+  const genCopyBtn = document.getElementById('genCopyBtn');
+  const genFillBtn = document.getElementById('genFillBtn');
+  let generatedPass = generateStrongPassword(16);
+  if (genPassDisplay) genPassDisplay.textContent = generatedPass;
+
+  genRefreshBtn?.addEventListener('click', () => {
+    generatedPass = generateStrongPassword(16);
+    if (genPassDisplay) genPassDisplay.textContent = generatedPass;
+  });
+
+  genCopyBtn?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(generatedPass);
+      genCopyBtn.textContent = 'تم النسخ ✓';
+      setTimeout(() => {
+        genCopyBtn.textContent = 'نسخ';
+      }, 1500);
+    } catch {}
+  });
+
+  genFillBtn?.addEventListener('click', () => {
+    if (tab && tab.id !== undefined) {
+      ext.tabs.sendMessage(tab.id, {
+        action: 'fillGeneratedPassword',
+        password: generatedPass,
+      });
+      window.close();
+    }
   });
 });

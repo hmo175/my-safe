@@ -72,7 +72,7 @@ export class BackupManager {
           username: username.trim(),
           password: password.trim(),
           notes: notes.trim(),
-          folder: 'Personal',
+          folder: 'شخصي',
           favorite: false,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -111,17 +111,22 @@ export class BackupManager {
   }
 
   /**
-   * Exports an encrypted .mysafe backup file
+   * Exports an encrypted .mysafe backup file (v2 supports bundled file attachments)
    */
-  public static createEncryptedBackup(vaultData: VaultData, backupPassword: string): string {
+  public static createEncryptedBackup(
+    vaultData: VaultData,
+    backupPassword: string,
+    attachments?: Record<string, string>
+  ): string {
     const salt = crypto.randomBytes(32).toString('hex');
     const { key } = deriveKeyScrypt(backupPassword, salt);
-    const json = JSON.stringify(vaultData);
-    const payload = encryptAESGCM(json, key);
+    const hasAttachments = attachments && Object.keys(attachments).length > 0;
+    const contentToEncrypt = hasAttachments ? { vaultData, attachments } : vaultData;
+    const payload = encryptAESGCM(JSON.stringify(contentToEncrypt), key);
 
     const backupFile = {
       format: 'MY_SAFE_ENCRYPTED_BACKUP',
-      version: 1,
+      version: hasAttachments ? 2 : 1,
       salt,
       payload,
       exportedAt: new Date().toISOString(),
@@ -131,9 +136,12 @@ export class BackupManager {
   }
 
   /**
-   * Restores an encrypted .mysafe backup file
+   * Restores an encrypted .mysafe backup file (supports v1 & v2 with attachments)
    */
-  public static restoreEncryptedBackup(fileContent: string, backupPassword: string): VaultData {
+  public static restoreEncryptedBackup(
+    fileContent: string,
+    backupPassword: string
+  ): { vaultData: VaultData; attachments: Record<string, string> } {
     const parsed = JSON.parse(fileContent);
     if (parsed.format !== 'MY_SAFE_ENCRYPTED_BACKUP') {
       throw new Error('صيغة ملف النسخ الاحتياطي غير صالحة.');
@@ -141,6 +149,18 @@ export class BackupManager {
 
     const { key } = deriveKeyScrypt(backupPassword, parsed.salt);
     const decryptedJson = decryptAESGCMString(parsed.payload, key);
-    return JSON.parse(decryptedJson);
+    const inner = JSON.parse(decryptedJson);
+
+    if (inner && inner.vaultData && Array.isArray(inner.vaultData.items)) {
+      return {
+        vaultData: inner.vaultData,
+        attachments: inner.attachments || {},
+      };
+    }
+
+    return {
+      vaultData: inner,
+      attachments: {},
+    };
   }
 }

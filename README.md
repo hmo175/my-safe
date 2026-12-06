@@ -115,28 +115,9 @@
 ## 📥 التحميل والتشغيل | Download & Install
 
 ### للمستخدمين النهائيين (تثبيت مباشر بدون متطلبات):
-1. حمّل ملف التثبيت **`My Safe Setup 1.1.0.exe`** من قسم [**Releases**](https://github.com/hmo175/my-safe/releases).
+1. حمّل ملف التثبيت **`My-Safe-Setup-1.2.0.exe`** من قسم [**Releases**](https://github.com/hmo175/my-safe/releases).
 2. شغّل المثبّت لتنزيل البرنامج مع اختصار رسمي على سطح المكتب وقائمة ابدأ.
 3. لتفعيل إضافة المتصفح، افتح **"ربط إضافات المتصفح"** داخل البرنامج واتبع الخطوات الموضحة بالداخل.
-
-### للمطورين (التشغيل من الكود المصدري):
-```bash
-# 1. استنساخ المستودع
-git clone https://github.com/hmo175/my-safe.git
-cd my-safe
-
-# 2. تثبيت الحزم
-npm install
-
-# 3. بناء التطبيق وحزم إضافات المتصفح
-npm run build
-npm run build:extensions
-
-# 4. تشغيل التطبيق
-npm start
-# أو لتوليد ملف التثبيت exe:
-npm run dist
-```
 
 ---
 

@@ -23,6 +23,20 @@ let vaultManager: VaultManager | null = null;
 let bridgeServer: ExtensionBridgeServer | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+const startHidden = process.argv.includes('--hidden');
+
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
 
 function createTray() {
   if (tray) return;
@@ -87,7 +101,7 @@ function createWindow() {
     height: 750,
     minWidth: 900,
     minHeight: 600,
-    show: true,
+    show: !startHidden,
     icon: path.join(__dirname, 'tray.png'),
     frame: true,
     titleBarStyle: 'default',
@@ -111,8 +125,10 @@ function createWindow() {
   } else {
     mainWindow.loadFile(htmlPath).then(() => {
       console.log('[Main] UI loaded successfully!');
-      mainWindow?.show();
-      mainWindow?.focus();
+      if (!startHidden) {
+        mainWindow?.show();
+        mainWindow?.focus();
+      }
     }).catch(err => {
       console.error('[Main] Failed to load HTML:', err);
     });
@@ -199,7 +215,9 @@ function createWindow() {
   createTray();
 }
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  if (gotTheLock) createWindow();
+});
 
 app.on('before-quit', () => {
   isQuitting = true;

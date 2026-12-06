@@ -77,6 +77,7 @@ export interface VaultData {
     theme: 'dark' | 'light';
     lockOnCloseToTray: boolean;
     lockOnMinimize: boolean;
+    confirmAutofillInDesktop?: boolean;
   };
 }
 
@@ -208,6 +209,7 @@ export class VaultManager {
         theme: 'dark',
         lockOnCloseToTray: true,
         lockOnMinimize: true,
+        confirmAutofillInDesktop: true,
       },
     };
 
@@ -320,7 +322,7 @@ export class VaultManager {
     if (!fs.existsSync(this.dataPath)) {
       this.cachedData = {
         items: [],
-        folders: ['Personal', 'Work', 'Finance'],
+        folders: ['شخصي', 'العمل', 'مالي'],
         settings: {
           autoLockMinutes: 5,
           clipboardClearSeconds: 30,
@@ -329,6 +331,7 @@ export class VaultManager {
           theme: 'dark',
           lockOnCloseToTray: true,
           lockOnMinimize: true,
+          confirmAutofillInDesktop: true,
         },
       };
       return;
@@ -346,6 +349,9 @@ export class VaultManager {
       }
       if (this.cachedData.settings.lockOnMinimize === undefined) {
         this.cachedData.settings.lockOnMinimize = true;
+      }
+      if (this.cachedData.settings.confirmAutofillInDesktop === undefined) {
+        this.cachedData.settings.confirmAutofillInDesktop = true;
       }
     }
   }
@@ -426,17 +432,119 @@ export class VaultManager {
     return false;
   }
 
-  public deleteFolder(folderName: string): boolean {
+  public renameFolder(oldName: string, newName: string): boolean {
     if (!this.isUnlocked() || !this.cachedData) throw new Error('Vault is locked.');
-    if (!this.cachedData.folders) return false;
-    this.cachedData.folders = this.cachedData.folders.filter(f => f !== folderName);
-    this.cachedData.items.forEach(it => {
-      if (it.folder === folderName) {
-        it.folder = 'شخصي';
+    const trimmed = newName.trim();
+    if (!trimmed || oldName === trimmed) return false;
+    if (!this.cachedData.folders) this.cachedData.folders = [];
+    if (this.cachedData.folders.includes(trimmed)) return false;
+
+    const idx = this.cachedData.folders.indexOf(oldName);
+    if (idx === -1) return false;
+    this.cachedData.folders[idx] = trimmed;
+
+    this.cachedData.items.forEach((it) => {
+      if (it.folder === oldName) {
+        it.folder = trimmed;
       }
     });
     this.saveVaultData();
     return true;
+  }
+
+  public deleteFolder(folderName: string): boolean {
+    if (!this.isUnlocked() || !this.cachedData) throw new Error('Vault is locked.');
+    if (!this.cachedData.folders || this.cachedData.folders.length <= 1) return false;
+    this.cachedData.folders = this.cachedData.folders.filter(f => f !== folderName);
+    const fallbackFolder = this.cachedData.folders[0] || 'شخصي';
+    this.cachedData.items.forEach(it => {
+      if (it.folder === folderName) {
+        it.folder = fallbackFolder;
+      }
+    });
+    this.saveVaultData();
+    return true;
+  }
+
+  private resolveSafeFilePath(storedFileName: string): string {
+    const safeName = path.basename(storedFileName);
+    if (!safeName || safeName !== storedFileName) {
+      throw new Error('Invalid file reference.');
+    }
+    return path.join(this.filesDir, safeName);
+  }
+
+  public exportAttachmentsMap(): Record<string, string> {
+    if (!this.isUnlocked() || !this.masterKey || !this.cachedData) {
+      throw new Error('Vault is locked.');
+    }
+    const attachments: Record<string, string> = {};
+    for (const item of this.cachedData.items) {
+      if (item.type === 'file' && item.storedFileName) {
+        try {
+          attachments[item.storedFileName] = this.readDecryptedFile(item.storedFileName).toString('base64');
+        } catch (err) {
+          console.warn(`[Backup] Skipping missing attachment ${item.storedFileName}:`, err);
+        }
+      }
+    }
+    return attachments;
+  }
+
+  public restoreBackupData(
+    restoredData: VaultData,
+    attachments: Record<string, string> = {},
+    replaceExisting: boolean = false
+  ): { addedItems: number; restoredFiles: number } {
+    if (!this.isUnlocked() || !this.masterKey || !this.cachedData) {
+      throw new Error('Vault is locked.');
+    }
+
+    if (replaceExisting) {
+      for (const oldItem of this.cachedData.items) {
+        if (oldItem.type === 'file' && oldItem.storedFileName) {
+          this.deleteEncryptedFile(oldItem.storedFileName);
+        }
+      }
+      this.cachedData.items = [];
+      this.cachedData.folders = restoredData.folders?.length
+        ? Array.from(new Set(restoredData.folders))
+        : ['شخصي', 'العمل', 'مالي'];
+    } else {
+      const mergedFolders = new Set(this.cachedData.folders || ['شخصي', 'العمل', 'مالي']);
+      (restoredData.folders || []).forEach((f) => {
+        if (f && f.trim()) mergedFolders.add(f.trim());
+      });
+      this.cachedData.folders = Array.from(mergedFolders);
+    }
+
+    const existingIds = new Set(this.cachedData.items.map((it) => it.id));
+    let addedItems = 0;
+    let restoredFiles = 0;
+
+    for (const rawItem of restoredData.items || []) {
+      if (!rawItem || !rawItem.id || existingIds.has(rawItem.id)) continue;
+
+      if (rawItem.type === 'file' && rawItem.storedFileName) {
+        const b64 = attachments[rawItem.storedFileName];
+        if (b64) {
+          const targetPath = this.resolveSafeFilePath(rawItem.storedFileName);
+          const encrypted = encryptAESGCM(Buffer.from(b64, 'base64'), this.masterKey);
+          fs.writeFileSync(targetPath, JSON.stringify(encrypted), 'utf-8');
+          restoredFiles++;
+        }
+      }
+
+      this.cachedData.items.push({
+        ...rawItem,
+        folder: rawItem.folder || this.cachedData.folders[0] || 'شخصي',
+      });
+      existingIds.add(rawItem.id);
+      addedItems++;
+    }
+
+    this.saveVaultData();
+    return { addedItems, restoredFiles };
   }
 
   /**
@@ -447,7 +555,7 @@ export class VaultManager {
       throw new Error('Vault is locked.');
     }
 
-    const filePath = path.join(this.filesDir, storedFileName);
+    const filePath = this.resolveSafeFilePath(storedFileName);
     if (!fs.existsSync(filePath)) {
       throw new Error('Encrypted file not found on disk.');
     }
@@ -460,13 +568,13 @@ export class VaultManager {
    * Deletes an encrypted file from disk and its metadata record
    */
   public deleteEncryptedFile(storedFileName: string): void {
-    const filePath = path.join(this.filesDir, storedFileName);
-    if (fs.existsSync(filePath)) {
-      try {
+    try {
+      const filePath = this.resolveSafeFilePath(storedFileName);
+      if (fs.existsSync(filePath)) {
         fs.unlinkSync(filePath);
-      } catch (err) {
-        console.error('Failed to unlink encrypted file:', err);
       }
+    } catch (err) {
+      console.error('Failed to unlink encrypted file:', err);
     }
   }
 

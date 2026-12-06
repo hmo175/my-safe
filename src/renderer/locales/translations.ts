@@ -52,6 +52,9 @@ export interface Translations {
   unlockWithRecovery: string;
   useRecoveryKey: string;
   invalidCredentials: string;
+  securityHealth: string;
+  lightMode: string;
+  darkMode: string;
 }
 
 export const translations: Record<'ar' | 'en', Translations> = {
@@ -109,6 +112,9 @@ export const translations: Record<'ar' | 'en', Translations> = {
     unlockWithRecovery: 'استعادة باستخدام مفتاح الطوارئ',
     useRecoveryKey: 'استخدام مفتاح الاسترداد',
     invalidCredentials: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى',
+    securityHealth: 'أمان كلمات المرور',
+    lightMode: 'المظهر الفاتح',
+    darkMode: 'المظهر الداكن',
   },
   en: {
     appName: 'My Safe',
@@ -130,7 +136,7 @@ export const translations: Record<'ar' | 'en', Translations> = {
     welcomeSubtitle: 'Let us set up your encrypted vault to protect your passwords and sensitive files.',
     recoveryKeyTitle: 'Emergency Recovery Key',
     recoveryKeyDesc: 'This is your single recovery key if you ever forget your master password. Keep it offline in a safe place.',
-    recoveryKeyWarning: 'Warning: This key will never be shown again. If lost, zero-knowledge encryption means no one can recover your data.',
+    recoveryKeyWarning: 'Warning: This key will never be shown again. If lost, your fully encrypted data cannot be recovered.',
     copyRecoveryKey: 'Copy Recovery Key',
     recoveryKeyCopied: 'Key copied securely to clipboard!',
     savedRecoveryKeyProceed: 'I have safely backed up my key, Enter Vault',
@@ -164,5 +170,8 @@ export const translations: Record<'ar' | 'en', Translations> = {
     unlockWithRecovery: 'Unlock with Emergency Recovery Key',
     useRecoveryKey: 'Use Recovery Key',
     invalidCredentials: 'Incorrect password, please try again',
+    securityHealth: 'Password Health',
+    lightMode: 'Light Mode',
+    darkMode: 'Dark Mode',
   },
 };

@@ -8,6 +8,43 @@ import { BackupManager } from '../storage/backupManager';
 
 let clipboardTimeout: NodeJS.Timeout | null = null;
 
+function detectMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const mimeMap: Record<string, string> = {
+    '.pdf': 'application/pdf',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.txt': 'text/plain',
+    '.json': 'text/plain',
+    '.csv': 'text/plain',
+  };
+  return mimeMap[ext] || 'application/octet-stream';
+}
+
+function getNativeHwnd(win: BrowserWindow | null): string {
+  if (!win || win.isDestroyed()) return '0';
+  try {
+    const buf = win.getNativeWindowHandle();
+    if (buf.length >= 8) return buf.readBigUInt64LE(0).toString();
+    if (buf.length >= 4) return buf.readUInt32LE(0).toString();
+  } catch {}
+  return '0';
+}
+
+function compareSemver(current: string, latest: string): boolean {
+  const parse = (v: string) => v.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const a = parse(current);
+  const b = parse(latest);
+  for (let i = 0; i < 3; i++) {
+    if ((b[i] || 0) > (a[i] || 0)) return true;
+    if ((b[i] || 0) < (a[i] || 0)) return false;
+  }
+  return false;
+}
+
 export function registerIpcHandlers(
   vaultManager: VaultManager,
   mainWindow: BrowserWindow,
@@ -103,6 +140,11 @@ export function registerIpcHandlers(
     return vaultManager.addFolder(folderName);
   });
 
+  // Rename custom folder
+  ipcMain.handle('vault:renameFolder', async (_, { oldName, newName }: { oldName: string; newName: string }) => {
+    return vaultManager.renameFolder(oldName, newName);
+  });
+
   // Delete custom folder
   ipcMain.handle('vault:deleteFolder', async (_, folderName: string) => {
     return vaultManager.deleteFolder(folderName);
@@ -163,10 +205,16 @@ export function registerIpcHandlers(
     }
 
     try {
-      mainWindow?.setAlwaysOnTop(false);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setAlwaysOnTop(false);
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
     } catch {}
 
-    const { success, status } = await winHello.requestVerification('My Safe - تأكيد الهوية');
+    const hwnd = getNativeHwnd(mainWindow);
+    const { success, status } = await winHello.requestVerification('My Safe - تأكيد الهوية', hwnd);
     if (!success) {
       if (status === 'Canceled') {
         return { success: false, error: 'تم إلغاء عملية المصادقة بالبصمة من قبل المستخدم.' };
@@ -204,22 +252,71 @@ export function registerIpcHandlers(
   });
 
   // Encrypted Backup Export (.mysafe)
-  ipcMain.handle('vault:exportEncryptedBackup', async (_, backupPassword: string) => {
-    const result = await dialog.showSaveDialog(mainWindow, {
-      title: 'حفظ وتصدير النسخة الاحتياطية المشفرة',
-      defaultPath: `MySafe_Backup_${new Date().toISOString().slice(0, 10)}.mysafe`,
-      filters: [{ name: 'My Safe Encrypted Backup', extensions: ['mysafe'] }],
-    });
+  ipcMain.handle(
+    'vault:exportEncryptedBackup',
+    async (_, payload: string | { backupPassword: string; includeFiles?: boolean }) => {
+      const backupPassword = typeof payload === 'string' ? payload : payload?.backupPassword;
+      const includeFiles = typeof payload === 'string' ? true : payload?.includeFiles !== false;
+      if (!backupPassword) return false;
 
-    if (result.canceled || !result.filePath) {
-      return false;
+      const result = await dialog.showSaveDialog(mainWindow, {
+        title: 'حفظ وتصدير النسخة الاحتياطية المشفرة',
+        defaultPath: `MySafe_Backup_${new Date().toISOString().slice(0, 10)}.mysafe`,
+        filters: [{ name: 'My Safe Encrypted Backup', extensions: ['mysafe'] }],
+      });
+
+      if (result.canceled || !result.filePath) {
+        return false;
+      }
+
+      const data = vaultManager.getData();
+      const attachments = includeFiles ? vaultManager.exportAttachmentsMap() : undefined;
+      const backupJson = BackupManager.createEncryptedBackup(data, backupPassword, attachments);
+      fs.writeFileSync(result.filePath, backupJson, 'utf-8');
+      return true;
     }
+  );
 
-    const data = vaultManager.getData();
-    const backupJson = BackupManager.createEncryptedBackup(data, backupPassword);
-    fs.writeFileSync(result.filePath, backupJson, 'utf-8');
-    return true;
-  });
+  // Restore Encrypted Backup (.mysafe)
+  ipcMain.handle(
+    'vault:restoreEncryptedBackup',
+    async (_, { backupPassword, replaceExisting = false }: { backupPassword: string; replaceExisting?: boolean }) => {
+      try {
+        const result = await dialog.showOpenDialog(mainWindow, {
+          title: 'اختر ملف النسخة الاحتياطية (.mysafe) للاستعادة',
+          properties: ['openFile'],
+          filters: [{ name: 'My Safe Encrypted Backup', extensions: ['mysafe'] }],
+        });
+
+        if (result.canceled || result.filePaths.length === 0) {
+          return { success: false, canceled: true };
+        }
+
+        const content = fs.readFileSync(result.filePaths[0], 'utf-8');
+        const { vaultData, attachments } = BackupManager.restoreEncryptedBackup(content, backupPassword);
+        const counts = vaultManager.restoreBackupData(vaultData, attachments, replaceExisting);
+        return { success: true, ...counts };
+      } catch (err: any) {
+        console.error('[Backup] Restore failed:', err);
+        return {
+          success: false,
+          error: 'فشل فتح النسخة الاحتياطية — تأكد من صحة كلمة مرور النسخة أو سلامة الملف.',
+        };
+      }
+    }
+  );
+
+  const savePathsToVault = (filePaths: string[], folder: string = 'شخصي') => {
+    const savedItems = [];
+    for (const filePath of filePaths) {
+      if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) continue;
+      const fileName = path.basename(filePath);
+      const fileBuffer = fs.readFileSync(filePath);
+      const mimeType = detectMimeType(filePath);
+      savedItems.push(vaultManager.saveEncryptedFile(fileBuffer, fileName, mimeType, folder));
+    }
+    return savedItems;
+  };
 
   // Select and upload file(s) to secure encrypted vault
   ipcMain.handle('vault:selectAndUploadFiles', async (_, folder: string = 'شخصي') => {
@@ -237,27 +334,34 @@ export function registerIpcHandlers(
     if (result.canceled || result.filePaths.length === 0) {
       return [];
     }
-
-    const savedItems = [];
-    for (const filePath of result.filePaths) {
-      const fileName = path.basename(filePath);
-      const fileBuffer = fs.readFileSync(filePath);
-
-      // Simple mime detector based on extension
-      const ext = path.extname(filePath).toLowerCase();
-      let mimeType = 'application/octet-stream';
-      if (ext === '.pdf') mimeType = 'application/pdf';
-      else if (['.jpg', '.jpeg'].includes(ext)) mimeType = 'image/jpeg';
-      else if (ext === '.png') mimeType = 'image/png';
-      else if (ext === '.webp') mimeType = 'image/webp';
-      else if (ext === '.txt') mimeType = 'text/plain';
-
-      const fileItem = vaultManager.saveEncryptedFile(fileBuffer, fileName, mimeType, folder);
-      savedItems.push(fileItem);
-    }
-
-    return savedItems;
+    return savePathsToVault(result.filePaths, folder);
   });
+
+  // Upload dropped files by OS paths or raw buffers
+  ipcMain.handle(
+    'vault:uploadDroppedFiles',
+    async (
+      _,
+      {
+        filePaths = [],
+        buffers = [],
+        folder = 'شخصي',
+      }: {
+        filePaths?: string[];
+        buffers?: Array<{ name: string; data: Uint8Array }>;
+        folder?: string;
+      }
+    ) => {
+      const saved = savePathsToVault(filePaths, folder);
+      for (const b of buffers) {
+        if (!b?.name || !b?.data) continue;
+        const safeName = path.basename(b.name);
+        const buf = Buffer.from(b.data);
+        saved.push(vaultManager.saveEncryptedFile(buf, safeName, detectMimeType(safeName), folder));
+      }
+      return saved;
+    }
+  );
 
   // Backward compatible single file selector
   ipcMain.handle('vault:selectAndUploadFile', async (_, folder: string = 'شخصي') => {
@@ -275,20 +379,8 @@ export function registerIpcHandlers(
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
-
-    const filePath = result.filePaths[0];
-    const fileName = path.basename(filePath);
-    const fileBuffer = fs.readFileSync(filePath);
-
-    const ext = path.extname(filePath).toLowerCase();
-    let mimeType = 'application/octet-stream';
-    if (ext === '.pdf') mimeType = 'application/pdf';
-    else if (['.jpg', '.jpeg'].includes(ext)) mimeType = 'image/jpeg';
-    else if (ext === '.png') mimeType = 'image/png';
-    else if (ext === '.webp') mimeType = 'image/webp';
-    else if (ext === '.txt') mimeType = 'text/plain';
-
-    return vaultManager.saveEncryptedFile(fileBuffer, fileName, mimeType, folder);
+    const items = savePathsToVault([result.filePaths[0]], folder);
+    return items[0] || null;
   });
 
   // Decrypt file into RAM and return as Base64 data URL for in-app secure preview
@@ -344,5 +436,60 @@ export function registerIpcHandlers(
       return targetPath;
     }
     return '';
+  });
+
+  // Start with Windows (Auto-start hidden in tray)
+  ipcMain.handle('app:getAutoStart', async () => {
+    if (!app.isPackaged) return false;
+    return app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin;
+  });
+
+  ipcMain.handle('app:setAutoStart', async (_, enabled: boolean) => {
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: Boolean(enabled),
+        args: ['--hidden'],
+      });
+      return true;
+    } catch (err) {
+      console.warn('[AutoStart] Failed to update login item settings:', err);
+      return false;
+    }
+  });
+
+  // Check for updates via GitHub Releases API
+  ipcMain.handle('app:checkForUpdates', async () => {
+    const currentVersion = app.getVersion();
+    try {
+      const res = await fetch('https://api.github.com/repos/hmo175/my-safe/releases/latest', {
+        headers: { 'User-Agent': 'My-Safe-Desktop' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        return { currentVersion, hasUpdate: false, error: `HTTP ${res.status}` };
+      }
+      const data: any = await res.json();
+      const latestVersion = (data?.tag_name || '').replace(/^v/i, '');
+      const hasUpdate = Boolean(latestVersion && compareSemver(currentVersion, latestVersion));
+      return {
+        currentVersion,
+        latestVersion,
+        hasUpdate,
+        releaseUrl: data?.html_url || 'https://github.com/hmo175/my-safe/releases',
+      };
+    } catch (err: any) {
+      return { currentVersion, hasUpdate: false, error: err?.message || 'Network error' };
+    }
+  });
+
+  ipcMain.handle('app:openExternal', async (_, rawUrl: string) => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'https:') {
+        await shell.openExternal(parsed.toString());
+        return true;
+      }
+    } catch {}
+    return false;
   });
 }

@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { X, Globe, CreditCard, FileText, Paperclip, Eye, EyeOff, Sparkles, Shield, AlertCircle } from 'lucide-react';
+import { X, Globe, CreditCard, FileText, Paperclip, Eye, EyeOff, Sparkles, AlertCircle, UploadCloud } from 'lucide-react';
 import { Translations } from '../../locales/translations';
 import { PasswordGeneratorModal } from '../tools/PasswordGeneratorModal';
+import { isWeakPassword } from '../../utils/passwordHealth';
 
 interface ItemEditModalProps {
   t: Translations;
@@ -9,8 +10,10 @@ interface ItemEditModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (item: any) => void;
+  onUploadFiles?: (folder: string) => void;
   existingItem?: any;
   availableFolders?: string[];
+  defaultFolder?: string;
 }
 
 export const ItemEditModal: React.FC<ItemEditModalProps> = ({
@@ -19,8 +22,10 @@ export const ItemEditModal: React.FC<ItemEditModalProps> = ({
   isOpen,
   onClose,
   onSave,
+  onUploadFiles,
   existingItem,
   availableFolders = ['شخصي', 'العمل', 'مالي'],
+  defaultFolder = 'شخصي',
 }) => {
   const [type, setType] = useState<'login' | 'card' | 'note' | 'file'>(existingItem?.type || 'login');
   const [title, setTitle] = useState(existingItem?.title || '');
@@ -72,7 +77,7 @@ export const ItemEditModal: React.FC<ItemEditModalProps> = ({
     } else {
       setType('login');
       setTitle('');
-      setFolder('شخصي');
+      setFolder(defaultFolder || availableFolders[0] || 'شخصي');
       setUsername('');
       setEmail('');
       setPassword('');
@@ -109,7 +114,7 @@ export const ItemEditModal: React.FC<ItemEditModalProps> = ({
       favorite: existingItem?.favorite || false,
     };
 
-    let fullItem: any = { ...base };
+    let fullItem: any = existingItem ? { ...existingItem, ...base } : { ...base };
 
     if (type === 'login') {
       fullItem = { ...fullItem, username, email, password, url, totpSecret, notes };
@@ -117,6 +122,9 @@ export const ItemEditModal: React.FC<ItemEditModalProps> = ({
       fullItem = { ...fullItem, cardholderName, cardNumber, expiryMonth, expiryYear, cvv, pin, notes };
     } else if (type === 'note') {
       fullItem = { ...fullItem, content };
+    } else if (type === 'file') {
+      if (!existingItem) return;
+      fullItem = { ...fullItem, notes };
     }
 
     onSave(fullItem);
@@ -279,6 +287,13 @@ export const ItemEditModal: React.FC<ItemEditModalProps> = ({
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  {password && isWeakPassword(password) && (
+                    <p className="text-[11px] text-amber-400 mt-1">
+                      {lang === 'ar'
+                        ? 'كلمة المرور هذه قصيرة أو بسيطة — يُفضّل استخدام مولّد كلمات المرور.'
+                        : 'This password looks weak — consider using the generator.'}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -382,8 +397,30 @@ export const ItemEditModal: React.FC<ItemEditModalProps> = ({
               </div>
             )}
 
+            {/* File Upload Trigger when creating a new file item */}
+            {type === 'file' && !existingItem && (
+              <div className="p-5 rounded-xl bg-[#090D14] border border-dashed border-purple-500/40 text-center space-y-3">
+                <UploadCloud className="w-8 h-8 text-purple-400 mx-auto" />
+                <p className="text-xs text-gray-300">
+                  {lang === 'ar'
+                    ? 'اختر ملفاً أو عدة ملفات لحفظها وتشفيرها في هذا القسم دفعة واحدة.'
+                    : 'Choose one or more files to encrypt and save in this section.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onUploadFiles?.(folder);
+                  }}
+                  className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-semibold shadow"
+                >
+                  {lang === 'ar' ? 'اختيار ورفع ملفات الآن' : 'Select & Upload Files'}
+                </button>
+              </div>
+            )}
+
             {/* Additional Notes */}
-            {type !== 'note' && (
+            {type !== 'note' && !(type === 'file' && !existingItem) && (
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">ملاحظات إضافية</label>
                 <textarea
@@ -412,12 +449,14 @@ export const ItemEditModal: React.FC<ItemEditModalProps> = ({
               >
                 {t.cancel}
               </button>
-              <button
-                type="submit"
-                className="px-5 py-2.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-lg shadow-emerald-600/25 transition-all"
-              >
-                {t.save}
-              </button>
+              {!(type === 'file' && !existingItem) && (
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-lg shadow-emerald-600/25 transition-all"
+                >
+                  {t.save}
+                </button>
+              )}
             </div>
           </form>
         </div>

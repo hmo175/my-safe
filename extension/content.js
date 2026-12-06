@@ -104,8 +104,24 @@
       ext.runtime.sendMessage(
         { action: 'getMatchingAccounts', url: window.location.href },
         (response) => {
-          if (!response || !response.accounts || response.accounts.length === 0) {
-            showEmptyNotice(field);
+          if (!response || !response.success) {
+            if (response && response.locked) {
+              showNotice(
+                field,
+                'الخزنة مقفلة حالياً. افتح My Safe لفك القفل بالبصمة أو كلمة المرور.',
+                true
+              );
+            } else {
+              showNotice(
+                field,
+                (response && response.error) || 'يرجى فتح تطبيق My Safe على جهازك وربط الإضافة.',
+                false
+              );
+            }
+            return;
+          }
+          if (!response.accounts || response.accounts.length === 0) {
+            showNotice(field, 'لا توجد حسابات محفوظة لهذا الموقع بعد.', false);
             return;
           }
           showDropdown(field, response.accounts);
@@ -114,7 +130,7 @@
     });
   }
 
-  function showEmptyNotice(field) {
+  function showNotice(field, message, showOpenAppBtn) {
     closeDropdown();
     const notice = document.createElement('div');
     notice.className = 'mysafe-dropdown';
@@ -126,8 +142,22 @@
     header.appendChild(titleSpan);
 
     const bodyDiv = document.createElement('div');
-    bodyDiv.style.cssText = 'padding: 14px; text-align: center; font-size: 11px; color: #9CA3AF;';
-    bodyDiv.textContent = 'لا توجد حسابات محفوظة لهذا الموقع بعد.';
+    bodyDiv.style.cssText = 'padding: 14px; text-align: center; font-size: 11px; color: #9CA3AF; line-height: 1.5;';
+    bodyDiv.textContent = message;
+
+    if (showOpenAppBtn) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mysafe-btn-save';
+      btn.style.cssText = 'margin-top: 10px; width: 100%; font-size: 11px; padding: 7px;';
+      btn.textContent = 'فتح نافذة My Safe';
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        ext.runtime.sendMessage({ action: 'openDesktopApp' });
+        closeDropdown();
+      });
+      bodyDiv.appendChild(btn);
+    }
 
     notice.appendChild(header);
     notice.appendChild(bodyDiv);
@@ -262,7 +292,7 @@
     });
   }
 
-  // Listen to autofill requests triggered from extension toolbar popup
+  // Listen to autofill & generated password requests from extension toolbar popup
   ext.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     if (request && request.action === 'autofillFromPopup' && request.accountId) {
       ext.runtime.sendMessage(
@@ -275,6 +305,12 @@
         }
       );
       return true;
+    }
+    if (request && request.action === 'fillGeneratedPassword' && request.password) {
+      const inputs = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVisible);
+      inputs.forEach((passInput) => setNativeValue(passInput, request.password));
+      sendResponse({ done: inputs.length > 0 });
+      return false;
     }
     return false;
   });
@@ -372,7 +408,13 @@
           banner.textContent = '';
           const okDiv = document.createElement('div');
           okDiv.style.cssText = 'color: #10B981; font-weight: bold; text-align: center; padding: 10px;';
-          okDiv.textContent = '✓ تم الحفظ بنجاح في My Safe!';
+          if (res.updated) {
+            okDiv.textContent = '✓ تم تحديث كلمة المرور في My Safe!';
+          } else if (res.unchanged) {
+            okDiv.textContent = '✓ الحساب محفوظ مسبقاً بنفس كلمة المرور.';
+          } else {
+            okDiv.textContent = '✓ تم الحفظ بنجاح في My Safe!';
+          }
           banner.appendChild(okDiv);
           setTimeout(() => banner.remove(), 2500);
         } else {

@@ -47,11 +47,16 @@ async function queryDesktop(endpoint, body = {}) {
   }
 }
 
-// Extract base domain from URL (e.g. accounts.google.com -> google.com)
+const MULTI_LABEL_SLD = new Set(['co', 'com', 'org', 'net', 'edu', 'gov', 'ac', 'mil']);
+
+// Extract base domain from URL (handles .com.sa, .co.uk, subdomains cleanly)
 function extractDomain(url) {
   try {
     const parsed = new URL(url);
-    const parts = parsed.hostname.split('.');
+    const parts = parsed.hostname.replace(/^www\./, '').split('.').filter(Boolean);
+    if (parts.length >= 3 && parts[parts.length - 1].length === 2 && MULTI_LABEL_SLD.has(parts[parts.length - 2])) {
+      return parts.slice(-3).join('.');
+    }
     if (parts.length >= 2) {
       return parts.slice(-2).join('.');
     }
@@ -95,6 +100,11 @@ ext.runtime.onMessage.addListener((request, _sender, sendResponse) => {
 
   if (request.action === 'autoSaveAccount') {
     queryDesktop('/api/saveAccount', request.account).then(sendResponse);
+    return true;
+  }
+
+  if (request.action === 'openDesktopApp') {
+    queryDesktop('/api/openApp').then(sendResponse);
     return true;
   }
 

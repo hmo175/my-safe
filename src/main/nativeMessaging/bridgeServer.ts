@@ -5,6 +5,33 @@ import path from 'path';
 import { dialog, BrowserWindow } from 'electron';
 import { VaultManager } from '../storage/vaultDb';
 
+const MULTI_LABEL_SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'edu', 'gov', 'ac', 'mil']);
+
+export function extractHostname(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim().toLowerCase();
+  if (!trimmed) return '';
+  try {
+    const normalized = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return new URL(normalized).hostname.replace(/^www\./, '');
+  } catch {
+    return trimmed.replace(/^www\./, '').split('/')[0];
+  }
+}
+
+export function extractBaseDomain(rawUrl: string): string {
+  const host = extractHostname(rawUrl);
+  if (!host) return '';
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length >= 3) {
+    const tld = parts[parts.length - 1];
+    const sld = parts[parts.length - 2];
+    if (tld.length === 2 && MULTI_LABEL_SECOND_LEVEL.has(sld)) {
+      return parts.slice(-3).join('.');
+    }
+  }
+  return parts.length >= 2 ? parts.slice(-2).join('.') : host;
+}
+
 export class ExtensionBridgeServer {
   private server: http.Server | null = null;
   private vaultManager: VaultManager;
@@ -118,25 +145,42 @@ export class ExtensionBridgeServer {
           return;
         }
 
+        // Bring desktop app to foreground when user asks to unlock from extension
+        if (req.url === '/api/openApp') {
+          const win = this.getMainWindow();
+          if (win) {
+            if (win.isMinimized()) win.restore();
+            win.show();
+            win.focus();
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true }));
+          return;
+        }
+
         // If vault is locked, return locked status
         if (!this.vaultManager.isUnlocked()) {
           res.writeHead(403, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: 'الخزنة مقفلة. يرجى فتح التطبيق أولاً.' }));
+          res.end(JSON.stringify({ success: false, locked: true, error: 'الخزنة مقفلة. يرجى فتح التطبيق أولاً.' }));
           return;
         }
 
         // 3. Matching accounts for URL
         if (req.url === '/api/matches') {
           const items = this.vaultManager.getData().items || [];
-          const domain = (payload.domain || '').toLowerCase();
-          const targetUrl = (payload.url || '').toLowerCase();
+          const reqHost = extractHostname(payload.url || '');
+          const reqBase = extractBaseDomain(payload.url || payload.domain || '');
 
           const matches = items
             .filter((it: any) => {
-              if (it.type !== 'login') return false;
-              if (!it.url) return false;
-              const itemUrl = it.url.toLowerCase();
-              return itemUrl.includes(domain) || (domain && domain.includes(itemUrl)) || targetUrl.includes(itemUrl);
+              if (it.type !== 'login' || !it.url) return false;
+              const itemHost = extractHostname(it.url);
+              const itemBase = extractBaseDomain(it.url);
+              if (!itemHost) return false;
+              if (reqHost && (itemHost === reqHost || reqHost.endsWith(`.${itemHost}`) || itemHost.endsWith(`.${reqHost}`))) {
+                return true;
+              }
+              return Boolean(reqBase && itemBase && itemBase === reqBase);
             })
             .map((it: any) => ({
               id: it.id,
@@ -151,9 +195,10 @@ export class ExtensionBridgeServer {
           return;
         }
 
-        // 4. Request Autofill (Requires user confirmation dialog on desktop)
+        // 4. Request Autofill (respects user confirmAutofillInDesktop setting)
         if (req.url === '/api/autofill') {
-          const items = this.vaultManager.getData().items || [];
+          const vaultData = this.vaultManager.getData();
+          const items = vaultData.items || [];
           const account: any = items.find((it: any) => it.id === payload.accountId);
 
           if (!account) {
@@ -162,8 +207,21 @@ export class ExtensionBridgeServer {
             return;
           }
 
+          const credentials = {
+            username: account.username || account.email || '',
+            password: account.password || '',
+          };
+
+          const requireConfirm = vaultData.settings?.confirmAutofillInDesktop !== false;
+          if (!requireConfirm) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: true, credentials }));
+            return;
+          }
+
           const win = this.getMainWindow();
           if (win) {
+            if (win.isMinimized()) win.restore();
             win.show();
             win.focus();
 
@@ -180,15 +238,7 @@ export class ExtensionBridgeServer {
 
             if (choice === 0) {
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(
-                JSON.stringify({
-                  success: true,
-                  credentials: {
-                    username: account.username || account.email || '',
-                    password: account.password || '',
-                  },
-                })
-              );
+              res.end(JSON.stringify({ success: true, credentials }));
               return;
             }
           }
@@ -198,11 +248,38 @@ export class ExtensionBridgeServer {
           return;
         }
 
-        // 5. Auto-Save new login from browser
+        // 5. Auto-Save or update login from browser (prevents duplicate accounts)
         if (req.url === '/api/saveAccount') {
           if (!payload.username && !payload.password) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, error: 'Missing username or password' }));
+            return;
+          }
+
+          const saveBase = extractBaseDomain(payload.url || payload.domain || '');
+          const saveUser = (payload.username || payload.email || '').trim().toLowerCase();
+          const existing = (this.vaultManager.getData().items || []).find((it: any) => {
+            if (it.type !== 'login') return false;
+            const itBase = extractBaseDomain(it.url || '');
+            const itUser = (it.username || it.email || '').trim().toLowerCase();
+            return Boolean(saveBase && itBase === saveBase && itUser === saveUser);
+          }) as any;
+
+          const win = this.getMainWindow();
+
+          if (existing) {
+            if (existing.password === payload.password) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: true, unchanged: true, item: existing }));
+              return;
+            }
+            this.vaultManager.updateItem(existing.id, {
+              password: payload.password || existing.password,
+              url: payload.url || existing.url,
+            });
+            win?.webContents.send('vault:dataUpdated');
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: true, updated: true, item: existing }));
             return;
           }
 
@@ -215,19 +292,14 @@ export class ExtensionBridgeServer {
             email: payload.email || '',
             password: payload.password || '',
             notes: payload.notes || 'تم الحفظ تلقائياً من المتصفح',
-            folder: 'Personal',
+            folder: 'شخصي',
             favorite: false,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           };
 
           this.vaultManager.addItem(newItem);
-
-          // Notify window of data update
-          const win = this.getMainWindow();
-          if (win) {
-            win.webContents.send('vault:dataUpdated');
-          }
+          win?.webContents.send('vault:dataUpdated');
 
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ success: true, item: newItem }));

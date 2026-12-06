@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ShieldCheck,
+  ShieldAlert,
   Lock,
   Search,
   Plus,
@@ -18,7 +19,6 @@ import {
   Edit3,
   ExternalLink,
   Clock,
-  Languages,
   UploadCloud,
   Download,
   Settings,
@@ -26,6 +26,8 @@ import {
   Folder,
   FolderPlus,
   X,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { Translations } from '../../locales/translations';
 import { ItemEditModal } from './ItemEditModal';
@@ -34,11 +36,14 @@ import { FileViewerModal } from './FileViewerModal';
 import { ExtensionPairModal } from '../tools/ExtensionPairModal';
 import { SettingsModal } from '../tools/SettingsModal';
 import { generateTOTP } from '../../utils/totp';
+import { analyzeVaultPasswordHealth } from '../../utils/passwordHealth';
 
 interface VaultDashboardProps {
   t: Translations;
   lang: 'ar' | 'en';
   onToggleLang: () => void;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
   vaultData: any;
   onLock: () => void;
   onRefreshData: () => void;
@@ -48,6 +53,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   t,
   lang,
   onToggleLang,
+  theme,
+  onToggleTheme,
   vaultData,
   onLock,
   onRefreshData,
@@ -63,6 +70,11 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   const [editingItem, setEditingItem] = useState<any>(null);
   const [isAddingFolder, setIsAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Copy states
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -79,26 +91,37 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     ? vaultData.folders
     : ['شخصي', 'العمل', 'مالي'];
 
-  // Filter items
+  const activeFolder = selectedCategory.startsWith('folder:')
+    ? selectedCategory.slice(7)
+    : folders[0] || 'شخصي';
+
+  const health = useMemo(() => analyzeVaultPasswordHealth(items), [items]);
+
+  // Filter items (expanded search across notes, file names, folders & content)
   const filteredItems = items.filter((item: any) => {
-    // Category filter
     if (selectedCategory === 'logins' && item.type !== 'login') return false;
     if (selectedCategory === 'cards' && item.type !== 'card') return false;
     if (selectedCategory === 'notes' && item.type !== 'note') return false;
     if (selectedCategory === 'files' && item.type !== 'file') return false;
     if (selectedCategory === 'favorites' && !item.favorite) return false;
+    if (selectedCategory === 'security' && !health.affectedIds.has(item.id)) return false;
     if (selectedCategory.startsWith('folder:')) {
       const targetFolder = selectedCategory.slice(7);
       if (item.folder !== targetFolder) return false;
     }
 
-    // Search filter
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      const matchTitle = item.title?.toLowerCase().includes(q);
-      const matchUser = item.username?.toLowerCase().includes(q) || item.email?.toLowerCase().includes(q);
-      const matchUrl = item.url?.toLowerCase().includes(q);
-      return matchTitle || matchUser || matchUrl;
+      return (
+        item.title?.toLowerCase().includes(q) ||
+        item.username?.toLowerCase().includes(q) ||
+        item.email?.toLowerCase().includes(q) ||
+        item.url?.toLowerCase().includes(q) ||
+        item.notes?.toLowerCase().includes(q) ||
+        item.content?.toLowerCase().includes(q) ||
+        item.fileName?.toLowerCase().includes(q) ||
+        item.folder?.toLowerCase().includes(q)
+      );
     }
 
     return true;
@@ -130,6 +153,35 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     return () => clearInterval(interval);
   }, [selectedItem]);
 
+  // Global keyboard shortcuts (Ctrl+F search, Ctrl+N new item, Ctrl+L lock, Esc close)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setEditingItem(null);
+        setIsEditModalOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        onLock();
+      } else if (e.key === 'Escape') {
+        if (isEditModalOpen) setIsEditModalOpen(false);
+        else if (isGeneratorOpen) setIsGeneratorOpen(false);
+        else if (isFileViewerOpen) setIsFileViewerOpen(false);
+        else if (isPairModalOpen) setIsPairModalOpen(false);
+        else if (isSettingsOpen) setIsSettingsOpen(false);
+        else if (renamingFolder) setRenamingFolder(null);
+        else if (isAddingFolder) setIsAddingFolder(false);
+        else if (searchQuery) setSearchQuery('');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isEditModalOpen, isGeneratorOpen, isFileViewerOpen, isPairModalOpen, isSettingsOpen, renamingFolder, isAddingFolder, searchQuery, onLock]);
+
   const handleCopy = async (text: string, fieldName: string) => {
     if (!text) return;
     if (window.mySafe) {
@@ -141,14 +193,27 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     setTimeout(() => setCopiedField(null), 2500);
   };
 
-  const handleUploadFiles = async () => {
+  const handleUploadFiles = async (targetFolder?: string) => {
     if (window.mySafe) {
-      const activeFolder = selectedCategory.startsWith('folder:') ? selectedCategory.slice(7) : 'شخصي';
-      const fileItems = await window.mySafe.selectAndUploadFiles(activeFolder);
+      const folderToUse = targetFolder || activeFolder;
+      const fileItems = await window.mySafe.selectAndUploadFiles(folderToUse);
       if (fileItems && fileItems.length > 0) {
         setSelectedItemId(fileItems[0].id);
         onRefreshData();
       }
+    }
+  };
+
+  const handleDropFiles = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFiles(false);
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    if (dropped.length === 0 || !window.mySafe?.uploadDroppedFiles) return;
+    const fileItems = await window.mySafe.uploadDroppedFiles(dropped, activeFolder);
+    if (fileItems && fileItems.length > 0) {
+      setSelectedItemId(fileItems[0].id);
+      onRefreshData();
     }
   };
 
@@ -162,6 +227,30 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       setIsAddingFolder(false);
       onRefreshData();
     }
+  };
+
+  const handleRenameFolderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renamingFolder || !window.mySafe?.renameFolder) return;
+    const trimmed = renameValue.trim();
+    if (!trimmed || trimmed === renamingFolder) {
+      setRenamingFolder(null);
+      return;
+    }
+    const ok = await window.mySafe.renameFolder(renamingFolder, trimmed);
+    if (ok) {
+      if (selectedCategory === `folder:${renamingFolder}`) {
+        setSelectedCategory(`folder:${trimmed}`);
+      }
+      onRefreshData();
+    }
+    setRenamingFolder(null);
+  };
+
+  const handleMoveItemFolder = async (item: any, nextFolder: string) => {
+    if (!window.mySafe || item.folder === nextFolder) return;
+    await window.mySafe.updateItem(item.id, { folder: nextFolder });
+    onRefreshData();
   };
 
   const handleDeleteFolder = async (folderName: string, e: React.MouseEvent) => {
@@ -222,22 +311,58 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   };
 
   return (
-    <div className="flex h-screen w-screen bg-[#070A0F] text-slate-100 overflow-hidden font-sans">
+    <div
+      className="flex h-screen w-screen bg-[#070A0F] text-slate-100 overflow-hidden font-sans relative"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          setIsDraggingFiles(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) {
+          setIsDraggingFiles(false);
+        }
+      }}
+      onDrop={handleDropFiles}
+    >
+      {isDraggingFiles && (
+        <div
+          className="fixed inset-0 z-50 bg-emerald-950/75 backdrop-blur-sm border-2 border-dashed border-emerald-400 flex flex-col items-center justify-center gap-3 pointer-events-none"
+        >
+          <UploadCloud className="w-12 h-12 text-emerald-400 animate-bounce" />
+          <p className="text-base font-bold text-white keep-white">
+            {lang === 'ar'
+              ? `أفلت الملفات هنا لتشفيرها وحفظها في قسم "${activeFolder}"`
+              : `Drop files here to encrypt & save to "${activeFolder}"`}
+          </p>
+        </div>
+      )}
       
       {/* 1. Navigation Sidebar */}
-      <aside className="w-60 bg-[#0C101A] border-e border-gray-800/80 flex flex-col justify-between p-4 shrink-0">
+      <aside className="w-60 bg-[#0C101A] border-e border-gray-800/80 flex flex-col justify-between p-4 shrink-0 overflow-y-auto">
         <div>
-          {/* Logo & Brand */}
-          <div className="flex items-center gap-3 px-2 py-3 mb-6">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-emerald-400 p-0.5 shadow-md shadow-emerald-500/20">
-              <div className="w-full h-full bg-[#0B0F17] rounded-[10px] flex items-center justify-center">
-                <ShieldCheck className="w-5 h-5 text-emerald-400" />
+          {/* Logo & Brand + Quick Theme Switch */}
+          <div className="flex items-center justify-between gap-2 px-2 py-3 mb-6">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-emerald-400 p-0.5 shadow-md shadow-emerald-500/20">
+                <div className="w-full h-full bg-[#0B0F17] rounded-[10px] flex items-center justify-center">
+                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                </div>
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-white tracking-tight leading-none">{t.appName}</h2>
+                <span className="text-[10px] text-emerald-400/90 font-medium">{t.statusUnlocked}</span>
               </div>
             </div>
-            <div>
-              <h2 className="text-base font-bold text-white tracking-tight leading-none">{t.appName}</h2>
-              <span className="text-[10px] text-emerald-400/90 font-medium">{t.statusUnlocked}</span>
-            </div>
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              title={theme === 'light' ? t.darkMode : t.lightMode}
+              className="p-1.5 rounded-lg text-gray-400 hover:text-amber-400 hover:bg-gray-800 transition-colors"
+            >
+              {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </button>
           </div>
 
           {/* Nav Categories */}
@@ -344,6 +469,29 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               </span>
             </button>
 
+            <button
+              onClick={() => setSelectedCategory('security')}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all ${
+                selectedCategory === 'security'
+                  ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                  : 'text-gray-400 hover:text-white hover:bg-gray-800/50'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <ShieldAlert className={`w-4 h-4 ${health.affectedIds.size > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+                <span>{t.securityHealth}</span>
+              </div>
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${
+                  health.affectedIds.size > 0
+                    ? 'bg-amber-500/20 text-amber-400 font-bold'
+                    : 'bg-gray-800 text-emerald-400'
+                }`}
+              >
+                {health.affectedIds.size}
+              </span>
+            </button>
+
             {/* Custom Folders / Sections */}
             <div className="pt-3 mt-2 border-t border-gray-800/80">
               <div className="flex items-center justify-between px-1 mb-2">
@@ -394,6 +542,29 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 {folders.map((f) => {
                   const isSelected = selectedCategory === `folder:${f}`;
                   const count = items.filter((i: any) => i.folder === f).length;
+                  if (renamingFolder === f) {
+                    return (
+                      <form key={f} onSubmit={handleRenameFolderSubmit} className="flex items-center gap-1 py-0.5">
+                        <input
+                          type="text"
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          autoFocus
+                          className="w-full bg-[#111723] border border-emerald-500/50 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+                        />
+                        <button type="submit" className="p-1 bg-emerald-600 text-white rounded-lg shrink-0">
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRenamingFolder(null)}
+                          className="p-1 bg-gray-800 text-gray-400 rounded-lg shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    );
+                  }
                   return (
                     <button
                       key={f}
@@ -413,7 +584,18 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                         <span className="text-[10px] bg-gray-800 px-1.5 py-0.2 rounded text-gray-400 font-mono">
                           {count}
                         </span>
-                        {f !== 'شخصي' && f !== 'العمل' && (
+                        <span
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingFolder(f);
+                            setRenameValue(f);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-emerald-400 transition-opacity"
+                          title={lang === 'ar' ? 'إعادة تسمية القسم' : 'Rename Section'}
+                        >
+                          <Edit3 className="w-3 h-3" />
+                        </span>
+                        {f !== 'شخصي' && folders.length > 1 && (
                           <span
                             onClick={(e) => handleDeleteFolder(f, e)}
                             className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-rose-400 transition-opacity"
@@ -492,10 +674,11 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               lang === 'ar' ? 'right-3' : 'left-3'
             }`} />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t.searchPlaceholder}
+              placeholder={`${t.searchPlaceholder} (Ctrl+F)`}
               className={`w-full bg-[#111723] border border-gray-700/60 rounded-xl py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500 ${
                 lang === 'ar' ? 'pr-9 pl-3' : 'pl-9 pr-3'
               }`}
@@ -503,8 +686,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           </div>
 
           <button
-            onClick={handleUploadFiles}
-            title={lang === 'ar' ? 'إرفاق وتشفير ملفات بأمان' : 'Attach & Encrypt Files'}
+            onClick={() => handleUploadFiles()}
+            title={lang === 'ar' ? 'إرفاق وتشفير ملفات بأمان (أو اسحبها هنا)' : 'Attach & Encrypt Files (or Drag & Drop)'}
             className="p-2 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/30 rounded-xl shadow-md transition-all shrink-0 flex items-center gap-1.5"
           >
             <UploadCloud className="w-4 h-4" />
@@ -527,12 +710,21 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           {filteredItems.length === 0 ? (
             <div className="text-center py-16 px-4">
               <ShieldCheck className="w-10 h-10 text-gray-700 mx-auto mb-3" />
-              <p className="text-xs font-semibold text-gray-400">{t.emptyVaultTitle}</p>
-              <p className="text-[11px] text-gray-600 mt-1">{t.emptyVaultDesc}</p>
+              <p className="text-xs font-semibold text-gray-400">
+                {selectedCategory === 'security'
+                  ? lang === 'ar'
+                    ? 'ممتاز! جميع كلمات مرورك قوية وغير مكررة ✓'
+                    : 'Great! All your passwords are strong and unique ✓'
+                  : t.emptyVaultTitle}
+              </p>
+              {selectedCategory !== 'security' && (
+                <p className="text-[11px] text-gray-600 mt-1">{t.emptyVaultDesc}</p>
+              )}
             </div>
           ) : (
             filteredItems.map((item: any) => {
               const isSelected = item.id === selectedItemId;
+              const isWeakOrDup = item.type === 'login' && health.affectedIds.has(item.id);
               return (
                 <div
                   key={item.id}
@@ -548,9 +740,17 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                       {getItemIcon(item.type)}
                     </div>
                     <div className="overflow-hidden">
-                      <h4 className="text-xs font-bold text-white truncate group-hover:text-emerald-300">
-                        {item.title}
-                      </h4>
+                      <div className="flex items-center gap-1.5">
+                        <h4 className="text-xs font-bold text-white truncate group-hover:text-emerald-300">
+                          {item.title}
+                        </h4>
+                        {isWeakOrDup && (
+                          <span
+                            title={lang === 'ar' ? 'كلمة مرور ضعيفة أو مكررة' : 'Weak or reused password'}
+                            className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                          />
+                        )}
+                      </div>
                       <p className="text-[11px] text-gray-400 truncate mt-0.5 font-mono">
                         {item.username || item.email || item.cardNumber || item.folder || 'عنصر مشفر'}
                       </p>
@@ -613,9 +813,18 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 <div>
                   <h2 className="text-xl font-bold text-white tracking-tight">{selectedItem.title}</h2>
                   <div className="flex items-center gap-2 mt-1">
-                    <span className="text-xs bg-gray-800/80 px-2.5 py-0.5 rounded-full text-emerald-400 font-medium">
-                      {selectedItem.folder || 'Personal'}
-                    </span>
+                    <select
+                      value={selectedItem.folder || folders[0] || 'شخصي'}
+                      onChange={(e) => handleMoveItemFolder(selectedItem, e.target.value)}
+                      title={lang === 'ar' ? 'نقل إلى قسم آخر' : 'Move to section'}
+                      className="text-xs bg-gray-800/80 px-2.5 py-0.5 rounded-full text-emerald-400 font-medium border border-transparent hover:border-emerald-500/40 focus:outline-none cursor-pointer"
+                    >
+                      {Array.from(new Set([...folders, selectedItem.folder].filter(Boolean))).map((f: string) => (
+                        <option key={f} value={f} className="bg-[#0C101A] text-white">
+                          {f}
+                        </option>
+                      ))}
+                    </select>
                     <span className="text-xs text-gray-500">
                       {new Date(selectedItem.updatedAt || selectedItem.createdAt).toLocaleDateString(
                         lang === 'ar' ? 'ar-EG' : 'en-US'
@@ -653,6 +862,38 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Password Health Alert Banner inside Detail View */}
+            {selectedItem.type === 'login' && health.affectedIds.has(selectedItem.id) && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-xs text-amber-300">
+                  <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    {health.weakIds.has(selectedItem.id) && (health.duplicateCounts.get(selectedItem.password) || 0) > 1
+                      ? lang === 'ar'
+                        ? `كلمة المرور ضعيفة ومكررة في ${health.duplicateCounts.get(selectedItem.password)} حسابات!`
+                        : `Password is weak and reused across ${health.duplicateCounts.get(selectedItem.password)} accounts!`
+                      : health.weakIds.has(selectedItem.id)
+                        ? lang === 'ar'
+                          ? 'كلمة المرور ضعيفة — يُنصح بتغييرها لكلمة أقوى.'
+                          : 'Weak password — consider updating to a stronger one.'
+                        : lang === 'ar'
+                          ? `هذه الكلمة مستخدمة في ${health.duplicateCounts.get(selectedItem.password)} حسابات أخرى.`
+                          : `Reused across ${health.duplicateCounts.get(selectedItem.password)} accounts.`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingItem(selectedItem);
+                    setIsEditModalOpen(true);
+                  }}
+                  className="px-2.5 py-1 bg-amber-600 text-white rounded-lg text-[11px] font-semibold shrink-0"
+                >
+                  {lang === 'ar' ? 'تحديث الكلمة' : 'Strengthen'}
+                </button>
+              </div>
+            )}
 
             {/* Login Specific Details */}
             {selectedItem.type === 'login' && (
@@ -713,7 +954,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                         {copiedField === 'password' ? (
                           <>
                             <Check className="w-3.5 h-3.5 text-emerald-400" />
-                            <span className="text-emerald-400">{t.copied}</span>
+                            <span className="text-emerald-400">
+                              {t.copied} ({lang === 'ar' ? 'تُمسح بعد 30ث' : '30s'})
+                            </span>
                           </>
                         ) : (
                           <>
@@ -786,13 +1029,25 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             {/* Card Specific Details */}
             {selectedItem.type === 'card' && (
               <div className="space-y-4">
-                <div className="p-6 rounded-2xl bg-gradient-to-tr from-gray-900 via-gray-800 to-gray-900 border border-gray-700 shadow-xl relative overflow-hidden">
+                <div className="keep-dark-card p-6 rounded-2xl bg-gradient-to-tr from-gray-900 via-gray-800 to-gray-900 border border-gray-700 shadow-xl relative overflow-hidden">
                   <div className="flex justify-between items-center mb-6">
                     <CreditCard className="w-8 h-8 text-amber-400" />
                     <span className="text-xs font-mono font-bold text-gray-400 tracking-wider">SECURE VAULT CARD</span>
                   </div>
-                  <div className="font-mono text-xl text-white tracking-widest mb-4">
-                    {selectedItem.cardNumber || '•••• •••• •••• ••••'}
+                  <div className="flex items-center justify-between gap-2 mb-4">
+                    <div className="font-mono text-xl text-white tracking-widest">
+                      {selectedItem.cardNumber || '•••• •••• •••• ••••'}
+                    </div>
+                    {selectedItem.cardNumber && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(selectedItem.cardNumber, 'cardNumber')}
+                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] flex items-center gap-1"
+                      >
+                        {copiedField === 'cardNumber' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedField === 'cardNumber' ? t.copied : t.copy}</span>
+                      </button>
+                    )}
                   </div>
                   <div className="flex justify-between items-end text-xs font-mono">
                     <div>
@@ -805,9 +1060,21 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                         {selectedItem.expiryMonth || '00'}/{selectedItem.expiryYear || '00'}
                       </span>
                     </div>
-                    <div>
-                      <span className="block text-[10px] text-gray-400 uppercase">CVV</span>
-                      <span className="font-semibold text-emerald-400">{selectedItem.cvv || '•••'}</span>
+                    <div className="flex items-center gap-2">
+                      <div>
+                        <span className="block text-[10px] text-gray-400 uppercase">CVV</span>
+                        <span className="font-semibold text-emerald-400">{selectedItem.cvv || '•••'}</span>
+                      </div>
+                      {selectedItem.cvv && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(selectedItem.cvv, 'cvv')}
+                          className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                          title={t.copy}
+                        >
+                          {copiedField === 'cvv' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -892,8 +1159,10 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           setEditingItem(null);
         }}
         onSave={handleSaveItem}
+        onUploadFiles={(targetFolder) => handleUploadFiles(targetFolder)}
         existingItem={editingItem}
         availableFolders={folders}
+        defaultFolder={activeFolder}
       />
 
       {/* Standalone Password Generator */}
@@ -923,6 +1192,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         t={t}
         lang={lang}
         onToggleLang={onToggleLang}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         onRefreshData={onRefreshData}
